@@ -1,0 +1,78 @@
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from typing import Optional, Any
+from collections import OrderedDict
+import time
+
+class LRUCache:
+    def __init__(self, capacity: int = 512):
+        self.cap = capacity
+        self.store: OrderedDict[str, tuple[Any, Optional[float]]] = OrderedDict()
+
+    def _now(self) -> float:
+        return time.time()
+
+    def _expired(self, exp: Optional[float]) -> bool:
+        return exp is not None and exp <= self._now()
+
+    def get(self, key: str) -> Optional[Any]:
+        if key not in self.store:
+            return None
+        val, exp = self.store[key]
+        if self._expired(exp):
+            del self.store[key]
+            return None
+        # обновить LRU-порядок
+        self.store.move_to_end(key, last=True)
+        return val
+
+    def set(self, key: str, value: Any, ttl_seconds: Optional[int] = None) -> None:
+        expire_at = None if ttl_seconds is None else self._now() + max(0, int(ttl_seconds))
+        if key in self.store:
+        
+            self.store[key] = (value, expire_at)
+            self.store.move_to_end(key, last=True)
+        else:
+        
+            self.store[key] = (value, expire_at)
+            self.store.move_to_end(key, last=True)
+            if len(self.store) > self.cap:
+                # удалить LRU (первый элемент)
+                self.store.popitem(last=False)
+
+    def delete(self, key: str) -> None:
+        self.store.pop(key, None)
+
+    def size(self) -> int:
+        # ленивая очистка просроченных без перебора
+        return sum(1 for k,(v,exp) in self.store.items() if not self._expired(exp))
+
+app = FastAPI(title="Mini LRU Cache")
+cache = LRUCache(capacity=256)
+
+class Item(BaseModel):
+    key: str
+    value: Any
+    ttl_seconds: Optional[int] = None
+
+@app.get("/healthz")
+def health():
+    return {"status": "ok", "size": cache.size()}
+
+@app.get("/cache/{key}")
+def get_value(key: str):
+    v = cache.get(key)
+    if v is None:
+        raise HTTPException(404, "Key not found or expired")
+    return {"key": key, "value": v}
+
+@app.post("/cache", status_code=201)
+def set_value(item: Item):
+    cache.set(item.key, item.value, item.ttl_seconds)
+    return {}
+
+@app.delete("/cache/{key}", status_code=204)
+def delete_value(key: str):
+    cache.delete(key)
+    return {}
